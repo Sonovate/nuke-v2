@@ -64,10 +64,12 @@ stages:
               restoreKeys: $(Agent.OS) | nuget-packages
               path: $(HOME)/.nuget/packages
           - task: CmdLine@2
-            displayName: 'Run: Restore'
+            displayName: NukeRestore
+            name: CmdLine
             inputs:
-              script: './build.cmd Restore --skip'
+              script: 'chmod +x ./build.sh; ./build.sh Restore --skip'
             env:
+              NUKE_TELEMETRY_OPTOUT: true
               SYSTEM_ACCESSTOKEN: $(System.AccessToken)
               ApiKey: $(ApiKey)
           - task: PublishBuildArtifacts@1
@@ -97,10 +99,12 @@ stages:
               restoreKeys: $(Agent.OS) | nuget-packages
               path: $(HOME)/.nuget/packages
           - task: CmdLine@2
-            displayName: 'Run: Compile'
+            displayName: NukeCompile
+            name: CmdLine
             inputs:
-              script: './build.cmd Compile --skip'
+              script: 'chmod +x ./build.sh; ./build.sh Compile --skip'
             env:
+              NUKE_TELEMETRY_OPTOUT: true
               SYSTEM_ACCESSTOKEN: $(System.AccessToken)
               ApiKey: $(ApiKey)
           - task: PublishBuildArtifacts@1
@@ -132,10 +136,12 @@ stages:
               restoreKeys: $(Agent.OS) | nuget-packages
               path: $(HOME)/.nuget/packages
           - task: CmdLine@2
-            displayName: 'Run: Test'
+            displayName: NukeTest
+            name: CmdLine
             inputs:
-              script: './build.cmd Test --skip --partition $(System.JobPositionInPhase)/2'
+              script: 'chmod +x ./build.sh; ./build.sh Test --skip --partition $(System.JobPositionInPhase)/2'
             env:
+              NUKE_TELEMETRY_OPTOUT: true
               SYSTEM_ACCESSTOKEN: $(System.AccessToken)
               ApiKey: $(ApiKey)
           - task: PublishBuildArtifacts@1
@@ -164,11 +170,21 @@ stages:
               key: $(Agent.OS) | nuget-packages | **/global.json, **/*.csproj, **/Directory.Packages.props
               restoreKeys: $(Agent.OS) | nuget-packages
               path: $(HOME)/.nuget/packages
-          - task: CmdLine@2
-            displayName: 'Run: Coverage'
+          - task: DownloadBuildArtifacts@0
             inputs:
-              script: './build.cmd Coverage --skip'
+              artifactName: *.trx
+              downloadPath: './'
+          - task: DownloadBuildArtifacts@0
+            inputs:
+              artifactName: *.xml
+              downloadPath: './'
+          - task: CmdLine@2
+            displayName: NukeCoverage
+            name: CmdLine
+            inputs:
+              script: 'chmod +x ./build.sh; ./build.sh Coverage --skip'
             env:
+              NUKE_TELEMETRY_OPTOUT: true
               SYSTEM_ACCESSTOKEN: $(System.AccessToken)
               ApiKey: $(ApiKey)
           - task: PublishBuildArtifacts@1
@@ -204,10 +220,12 @@ stages:
               restoreKeys: $(Agent.OS) | nuget-packages
               path: $(USERPROFILE)/.nuget/packages
           - task: CmdLine@2
-            displayName: 'Run: Restore'
+            displayName: NukeRestore
+            name: CmdLine
             inputs:
-              script: './build.cmd Restore --skip'
+              script: 'chmod +x ./build.sh; ./build.sh Restore --skip'
             env:
+              NUKE_TELEMETRY_OPTOUT: true
               SYSTEM_ACCESSTOKEN: $(System.AccessToken)
               ApiKey: $(ApiKey)
           - task: PublishBuildArtifacts@1
@@ -237,10 +255,12 @@ stages:
               restoreKeys: $(Agent.OS) | nuget-packages
               path: $(USERPROFILE)/.nuget/packages
           - task: CmdLine@2
-            displayName: 'Run: Compile'
+            displayName: NukeCompile
+            name: CmdLine
             inputs:
-              script: './build.cmd Compile --skip'
+              script: 'chmod +x ./build.sh; ./build.sh Compile --skip'
             env:
+              NUKE_TELEMETRY_OPTOUT: true
               SYSTEM_ACCESSTOKEN: $(System.AccessToken)
               ApiKey: $(ApiKey)
           - task: PublishBuildArtifacts@1
@@ -272,10 +292,12 @@ stages:
               restoreKeys: $(Agent.OS) | nuget-packages
               path: $(USERPROFILE)/.nuget/packages
           - task: CmdLine@2
-            displayName: 'Run: Test'
+            displayName: NukeTest
+            name: CmdLine
             inputs:
-              script: './build.cmd Test --skip --partition $(System.JobPositionInPhase)/2'
+              script: 'chmod +x ./build.sh; ./build.sh Test --skip --partition $(System.JobPositionInPhase)/2'
             env:
+              NUKE_TELEMETRY_OPTOUT: true
               SYSTEM_ACCESSTOKEN: $(System.AccessToken)
               ApiKey: $(ApiKey)
           - task: PublishBuildArtifacts@1
@@ -304,11 +326,21 @@ stages:
               key: $(Agent.OS) | nuget-packages | **/global.json, **/*.csproj, **/Directory.Packages.props
               restoreKeys: $(Agent.OS) | nuget-packages
               path: $(USERPROFILE)/.nuget/packages
-          - task: CmdLine@2
-            displayName: 'Run: Coverage'
+          - task: DownloadBuildArtifacts@0
             inputs:
-              script: './build.cmd Coverage --skip'
+              artifactName: *.trx
+              downloadPath: './'
+          - task: DownloadBuildArtifacts@0
+            inputs:
+              artifactName: *.xml
+              downloadPath: './'
+          - task: CmdLine@2
+            displayName: NukeCoverage
+            name: CmdLine
+            inputs:
+              script: 'chmod +x ./build.sh; ./build.sh Coverage --skip'
             env:
+              NUKE_TELEMETRY_OPTOUT: true
               SYSTEM_ACCESSTOKEN: $(System.AccessToken)
               ApiKey: $(ApiKey)
           - task: PublishBuildArtifacts@1

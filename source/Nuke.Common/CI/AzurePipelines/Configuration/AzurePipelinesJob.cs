@@ -20,6 +20,7 @@ public class AzurePipelinesJob : ConfigurationEntity
     public AzurePipelinesJob[] Dependencies { get; set; }
     public int Parallel { get; set; }
     public AzurePipelinesStep[] Steps { get; set; }
+    public AzurePipelinesVariable[] Variables { get; set; } = new AzurePipelinesVariable[0];
 
     public override void Write(CustomFileWriter writer)
     {
@@ -41,6 +42,18 @@ public class AzurePipelinesJob : ConfigurationEntity
                 using (writer.WriteBlock("strategy:"))
                 {
                     writer.WriteLine($"parallel: {Parallel}");
+                }
+            }
+
+            // Persist variables produced by a dependency job as inputs to this job, using the
+            // output-variable expression for the last dependency's CmdLine step. Only emitted when
+            // there is a dependency to read from and there are variables to map (guards a null/empty block).
+            var lastJob = Dependencies.LastOrDefault()?.Name;
+            if (lastJob != null && Variables.Length > 0)
+            {
+                using (writer.WriteBlock("variables:"))
+                {
+                    Variables.ForEach(x => writer.WriteLine($"{x.Name}: $[ dependencies.{lastJob}.outputs['CmdLine.{x.Name}'] ]"));
                 }
             }
 

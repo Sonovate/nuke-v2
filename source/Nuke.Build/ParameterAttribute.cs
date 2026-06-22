@@ -68,6 +68,12 @@ public class ParameterAttribute : ValueInjectionAttributeBase
 }
 
 /// <summary>
+/// Marks a build parameter whose value should be persisted as an Azure Pipelines output variable
+/// (see <c>PersistAzurePipelineVariablesAttribute</c> and <c>AzurePipelinesAttribute</c>).
+/// </summary>
+public class VariableAttribute : ParameterAttribute;
+
+/// <summary>
 /// Marks a member as being required for the whole build.
 /// </summary>
 [AttributeUsage(AttributeTargets.Property | AttributeTargets.Field)]

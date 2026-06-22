@@ -21,13 +21,37 @@ public class AzurePipelinesConfiguration : ConfigurationEntity
 
     public AzurePipelinesStage[] Stages { get; set; }
 
+    public AzurePipelinesParameter[] Parameters { get; set; } = new AzurePipelinesParameter[0];
+    public AzurePipelinesVariable[] Variables { get; set; } = new AzurePipelinesVariable[0];
+    public AzurePipelineResource[] Resources { get; set; } = new AzurePipelineResource[0];
+
     public override void Write(CustomFileWriter writer)
     {
-        if (VariableGroups.Length > 0)
+        if (Parameters.Length > 0)
+        {
+            using (writer.WriteBlock("parameters:"))
+            {
+                Parameters.ForEach(x => x.Write(writer));
+                writer.WriteLine();
+            }
+        }
+
+        if (Resources.Length > 0)
+        {
+            using (writer.WriteBlock("resources:"))
+            using (writer.WriteBlock("repositories:"))
+            {
+                Resources.ForEach(x => x.Write(writer));
+                writer.WriteLine();
+            }
+        }
+
+        if (VariableGroups.Length > 0 || Variables.Length > 0)
         {
             using (writer.WriteBlock("variables:"))
             {
                 VariableGroups.ForEach(x => writer.WriteLine($"- group: {x}"));
+                Variables.ForEach(x => x.Write(writer));
                 writer.WriteLine();
             }
         }

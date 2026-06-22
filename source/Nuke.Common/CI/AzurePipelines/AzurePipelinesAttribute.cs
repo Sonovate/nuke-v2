@@ -6,6 +6,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Linq.Expressions;
+using System.Reflection;
 using JetBrains.Annotations;
 using Nuke.Common.CI.AzurePipelines.Configuration;
 using Nuke.Common.Execution;
@@ -13,6 +15,7 @@ using Nuke.Common.IO;
 using Nuke.Common.Tooling;
 using Nuke.Common.Utilities;
 using Nuke.Common.Utilities.Collections;
+using Nuke.Common.ValueInjection;
 using static Nuke.Common.IO.PathConstruction;
 
 namespace Nuke.Common.CI.AzurePipelines;
@@ -30,6 +33,9 @@ public class AzurePipelinesAttribute : ChainedConfigurationAttributeBase
     private bool? _largeFileStorage;
     private int? _fetchDepth;
     private bool? _clean;
+
+    // [Variable]-marked members, threaded from GetConfiguration into per-job variable mappings.
+    private AzurePipelinesVariable[] _jobVariables = new AzurePipelinesVariable[0];
 
     public AzurePipelinesAttribute(
         AzurePipelinesImage image,
@@ -58,6 +64,17 @@ public class AzurePipelinesAttribute : ChainedConfigurationAttributeBase
     public override IEnumerable<string> RelevantTargetNames => InvokedTargets;
 
     public string[] InvokedTargets { get; set; } = new string[0];
+
+    // Build parameters (by member name) to surface as Azure Pipelines `parameters:`.
+    public string[] PipelineParameters { get; set; } = new string[0];
+
+    // Run via a global/dotnet tool instead of the local build script.
+    public string GlobalNukeToolPackage { get; set; }
+    public string GlobalNukeToolExe { get; set; }
+    public string CmdWorkingDirectory { get; set; }
+
+    // Forward the Azure Pipelines System.AccessToken into the build under this variable name.
+    public string ImportSystemAccessTokenAs { get; set; }
 
     public bool TriggerDisabled { get; set; }
 
@@ -118,6 +135,26 @@ public class AzurePipelinesAttribute : ChainedConfigurationAttributeBase
     public string[] ImportSecrets { get; set; } = new string[0];
     public bool EnableAccessToken { get; set; }
 
+    // The build script is invoked through a unix-style `chmod +x ./build.sh; ./build.sh` command
+    // (see AzurePipelinesCmdStep), so resolve build.sh rather than the upstream default of build.cmd.
+    // Nullable: a global tool (GlobalNukeToolExe/Package) may be used instead of a build script.
+    protected override string BuildCmdPath =>
+        Build.RootDirectory.GlobFiles("build.sh", "*/build.sh")
+            .Select(x => (string) Build.RootDirectory.GetUnixRelativePathTo(x))
+            .FirstOrDefault();
+
+    // Allow redirecting the generated YAML to an arbitrary path via the `OutputFile` parameter,
+    // falling back to the default ConfigurationFile when unset.
+    protected override StreamWriter CreateStream()
+    {
+        var outputFile = ParameterService.GetParameter<AbsolutePath>("OutputFile");
+
+        if (outputFile != null)
+            Directory.CreateDirectory(outputFile.Parent);
+
+        return new StreamWriter(File.Open(outputFile ?? ConfigurationFile, FileMode.Create));
+    }
+
     public override CustomFileWriter CreateWriter(StreamWriter streamWriter)
     {
         return new CustomFileWriter(streamWriter, indentationFactor: 2, commentPrefix: "#");
@@ -125,13 +162,102 @@ public class AzurePipelinesAttribute : ChainedConfigurationAttributeBase
 
     public override ConfigurationEntity GetConfiguration(IReadOnlyCollection<ExecutableTarget> relevantTargets)
     {
+        (BuildCmdPath ?? GlobalNukeToolExe).NotNull();
+
+        var variables = GetVariables(relevantTargets).ToArray();
+        var parameters = GetParameters(relevantTargets).ToArray();
+        var parameterVariables = parameters
+            .Select(x => new AzurePipelinesVariable { Name = x.Name, DefaultValue = x.Name, IsParameterVariable = true });
+
+        // Threaded into GetJob (via field, preserving the upstream GetStage/GetJob signatures)
+        // so dependent jobs can read these as output variables.
+        _jobVariables = variables;
+
+        var stages = _images.Select(x => GetStage(x, relevantTargets)).ToArray();
+
         return new AzurePipelinesConfiguration
                {
                    VariableGroups = ImportVariableGroups,
                    VcsPushTrigger = GetVcsPushTrigger(),
                    VcsPullRequestTrigger = GetVcsPullRequestTrigger(),
-                   Stages = _images.Select(x => GetStage(x, relevantTargets)).ToArray()
+                   Stages = stages,
+                   Parameters = parameters,
+                   Variables = parameterVariables.Union(variables).ToArray(),
+                   Resources = GetResources(stages)
                };
+    }
+
+    protected virtual IEnumerable<AzurePipelinesVariable> GetVariables(IReadOnlyCollection<ExecutableTarget> relevantTargets)
+    {
+        return ValueInjectionUtility.GetParameterMembers(Build.GetType(), includeUnlisted: false)
+            .Where(x => x.HasCustomAttribute<VariableAttribute>())
+            .Select(x => GetVariable(x, required: false));
+    }
+
+    protected virtual IEnumerable<AzurePipelinesParameter> GetParameters(IReadOnlyCollection<ExecutableTarget> relevantTargets)
+    {
+        return ValueInjectionUtility.GetParameterMembers(Build.GetType(), includeUnlisted: false)
+            .Except(relevantTargets.SelectMany(x => x.DelegateRequirements
+                .Where(y => y is not Expression<Func<bool>>)
+                .Select(y => y.GetMemberInfo())))
+            .Where(x => !x.HasCustomAttribute<SecretAttribute>() || ImportSecrets.Contains(ParameterService.GetParameterMemberName(x)))
+            .Where(x => x.DeclaringType != typeof(NukeBuild) || x.Name == nameof(NukeBuild.Verbosity))
+            .Where(x => PipelineParameters.Contains(x.Name))
+            .Select(x => GetParameter(x, required: false));
+    }
+
+    protected virtual AzurePipelinesVariable GetVariable(MemberInfo member, bool required)
+    {
+        return new AzurePipelinesVariable
+               {
+                   Name = ParameterService.GetParameterMemberName(member),
+                   DefaultValue = member.GetValue(Build) as string
+               };
+    }
+
+    protected virtual AzurePipelinesParameter GetParameter(MemberInfo member, bool required)
+    {
+        var attribute = member.GetCustomAttribute<ParameterAttribute>();
+        var valueSet = ParameterService.GetParameterValueSet(member, Build);
+
+        var numericTypes = new HashSet<Type>
+                           {
+                               typeof(decimal), typeof(short), typeof(long), typeof(int), typeof(float), typeof(double)
+                           };
+
+        var memberType = member.GetMemberType();
+        string type;
+        if (memberType == typeof(string))
+            type = "string";
+        else if (numericTypes.Contains(memberType))
+            type = "number";
+        else if (memberType == typeof(bool))
+            type = "boolean";
+        else
+            type = "object";
+
+        return new AzurePipelinesParameter
+               {
+                   Name = ParameterService.GetParameterMemberName(member),
+                   Description = attribute?.Description,
+                   Options = valueSet?.ToDictionary(x => x.Text, x => x.Object),
+                   Type = type,
+                   DefaultValue = member.GetValue(Build) as string
+               };
+    }
+
+    protected virtual AzurePipelineResource[] GetResources(AzurePipelinesStage[] stages)
+    {
+        return stages
+            .SelectMany(x => x.Jobs.SelectMany(job => job.Steps))
+            .OfType<AzurePipelinesTemplate>()
+            .Select(x => new AzurePipelineResource
+                         {
+                             Name = x.TemplateName.Split(new[] { "@" }, StringSplitOptions.None).Last(),
+                             Repository = x.TemplateName.Split(new[] { "@" }, StringSplitOptions.None).Last()
+                         })
+            .DistinctBy(resource => resource.Repository)
+            .ToArray();
     }
 
     [CanBeNull]
@@ -219,6 +345,7 @@ public class AzurePipelinesAttribute : ChainedConfigurationAttributeBase
                    Dependencies = dependencies,
                    Parallel = totalPartitions,
                    Steps = GetSteps(executableTarget, relevantTargets, image).ToArray(),
+                   Variables = _jobVariables,
                };
     }
 
@@ -275,14 +402,41 @@ public class AzurePipelinesAttribute : ChainedConfigurationAttributeBase
         //                ArtifactRules = rules
         //            }).ToArray<TeamCityDependency>();
 
+        // Download artifacts produced by dependency jobs.
+        foreach (var rule in executableTarget.ArtifactDependencies.SelectMany(rules => rules))
+        {
+            yield return new AzurePipelinesDownloadStep
+                         {
+                             ArtifactName = new DirectoryInfo(rule).Name,
+                             DownloadPath = "./"
+                         };
+        }
+
+        // Custom steps registered via ITargetDefinition.AzurePipelineSteps(...) before the build invocation.
+        if (AzurePipelinesTargetDefinitionExtensions.PreSteps.TryGetValue(executableTarget.Name, out var preSteps))
+        {
+            foreach (var preStep in preSteps)
+                yield return preStep;
+        }
+
         var chainLinkTargets = GetInvokedTargets(executableTarget, relevantTargets).ToArray();
         yield return new AzurePipelinesCmdStep
                      {
                          BuildCmdPath = BuildCmdPath,
                          PartitionSize = executableTarget.PartitionSize,
                          InvokedTargets = chainLinkTargets.Select(x => x.Name).ToArray(),
-                         Imports = GetImports().ToDictionary(x => x.Key, x => x.Value)
+                         Imports = GetImports().ToDictionary(x => x.Key, x => x.Value),
+                         WorkingDirectory = CmdWorkingDirectory,
+                         GlobalNukeToolPackage = GlobalNukeToolPackage,
+                         GlobalNukeToolExe = GlobalNukeToolExe
                      };
+
+        // Custom steps registered via ITargetDefinition.AzurePipelineSteps(...) after the build invocation.
+        if (AzurePipelinesTargetDefinitionExtensions.PostSteps.TryGetValue(executableTarget.Name, out var postSteps))
+        {
+            foreach (var postStep in postSteps)
+                yield return postStep;
+        }
 
         foreach (var publishedArtifact in publishedArtifacts)
         {
@@ -299,8 +453,13 @@ public class AzurePipelinesAttribute : ChainedConfigurationAttributeBase
     {
         static string GetSecretValue(string secret) => $"$({secret})";
 
+        yield return ("NUKE_TELEMETRY_OPTOUT", "true");
+
         if (EnableAccessToken)
             yield return ("SYSTEM_ACCESSTOKEN", GetSecretValue("System.AccessToken"));
+
+        if (ImportSystemAccessTokenAs != null)
+            yield return (ImportSystemAccessTokenAs, GetSecretValue("System.AccessToken"));
 
         foreach (var secret in ImportSecrets)
             yield return (secret, GetSecretValue(secret));

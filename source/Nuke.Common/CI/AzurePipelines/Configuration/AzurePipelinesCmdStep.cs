@@ -18,20 +18,56 @@ public class AzurePipelinesCmdStep : AzurePipelinesStep
     public string BuildCmdPath { get; set; }
     public int? PartitionSize { get; set; }
     public Dictionary<string, string> Imports { get; set; }
+    public string WorkingDirectory { get; set; }
+    public string GlobalNukeToolExe { get; set; }
+    public string GlobalNukeToolPackage { get; set; }
 
     public override void Write(CustomFileWriter writer)
     {
         using (writer.WriteBlock("- task: CmdLine@2"))
         {
-            writer.WriteLine("displayName: " + $"Run: {InvokedTargets.JoinCommaSpace()}".SingleQuote());
+            var invokedTargets = InvokedTargets.JoinSpace();
 
-            var arguments = $"{InvokedTargets.JoinSpace()} --skip";
+            writer.WriteLine($"displayName: Nuke{invokedTargets}");
+            // The step name is referenced by inter-job output-variable expressions
+            // (dependencies.<job>.outputs['CmdLine.<var>']) - see AzurePipelinesJob/PersistAzurePipelineVariablesAttribute.
+            writer.WriteLine("name: CmdLine");
+
+            var arguments = $"{invokedTargets} --skip";
             if (PartitionSize != null)
                 arguments += $" --partition $(System.JobPositionInPhase)/{PartitionSize}";
 
+            var solution = ParameterService.GetParameter<string>("Solution");
+            if (solution != null)
+                arguments += $" --solution {solution}";
+
             using (writer.WriteBlock("inputs:"))
             {
-                writer.WriteLine($"script: './{BuildCmdPath} {arguments}'");
+                if (GlobalNukeToolExe != null || GlobalNukeToolPackage != null)
+                {
+                    using (writer.WriteBlock("script: |"))
+                    {
+                        if (GlobalNukeToolPackage != null)
+                        {
+                            writer.WriteLine($"dotnet tool install -g {GlobalNukeToolPackage}");
+                        }
+
+                        writer.WriteLine($"{GlobalNukeToolExe ?? GlobalNukeToolPackage} {arguments}");
+                    }
+
+                    if (!string.IsNullOrEmpty(WorkingDirectory))
+                    {
+                        writer.WriteLine($"workingDirectory: {WorkingDirectory}");
+                    }
+                }
+                else
+                {
+                    writer.WriteLine($"script: 'chmod +x ./{BuildCmdPath}; ./{BuildCmdPath} {arguments}'");
+                    if (!string.IsNullOrEmpty(WorkingDirectory))
+                    {
+                        writer.WriteLine($"workingDirectory: {WorkingDirectory}");
+                    }
+                }
             }
 
             if (Imports.Count > 0)

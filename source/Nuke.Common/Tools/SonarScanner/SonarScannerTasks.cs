@@ -33,7 +33,7 @@ partial class SonarScannerTasks
     {
         return NuGetToolPathResolver.GetPackageExecutable(
             packageId: "dotnet-sonarscanner|MSBuild.SonarQube.Runner.Tool",
-            packageExecutable: "SonarScanner.MSBuild.dll|SonarScanner.MSBuild.exe",
+            packageExecutable: "SonarScanner.MSBuild.dll|SonarScanner.MSBuild.exe|sonar-scanner.bat",
             framework: framework);
     }
 }
